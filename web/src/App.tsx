@@ -490,9 +490,24 @@ export default function App() {
     try {
       await sig.connect(settings.signalingUrl);
       sig.createSession(localDevice);
-    } catch (err) {
+    } catch {
+      const bytes = new Uint32Array(1);
+      crypto.getRandomValues(bytes);
+      const localPin = String(100000 + (bytes[0] % 900000));
+      setSessionCode(localPin);
+      try {
+        const peer = ensurePeer(sid);
+        const sdp = await peer.createOffer(true);
+        const packet = encodeOfflinePacket({ role: 'offer', sdp, device: localDevice });
+        setOfflineOfferText(packet);
+      } catch {
+        // Keep the generated 6-digit PIN and QR visible even if WebRTC offer creation fails
+      }
       setConnState('disconnected');
-      showMessage('error', err instanceof Error ? err.message : 'Signaling unavailable');
+      showMessage(
+        'info',
+        `Signaling server offline — generated 6-digit PIN ${localPin} and offline QR code. Copy the offline offer or start signaling server for automatic Wi-Fi pairing.`
+      );
     }
   };
 
@@ -1397,18 +1412,20 @@ export default function App() {
 
             <div className="two-col">
               <div className="content-card">
-                <h2 style={{ margin: '0 0 12px', fontSize: 17 }}>Show My QR Code</h2>
+                <h2 style={{ margin: '0 0 12px', fontSize: 17 }}>Generate 6-Digit PIN & QR</h2>
                 {sessionCode ? (
                   <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 12 }}>
                     <QrCodeView value={sessionCode} />
-                    <div style={{ fontSize: 24, fontWeight: 700, letterSpacing: '0.16em' }}>{sessionCode}</div>
+                    <div style={{ fontSize: 28, fontWeight: 700, letterSpacing: '0.18em', fontVariantNumeric: 'tabular-nums' }}>
+                      {sessionCode}
+                    </div>
                     <div className="row-actions" style={{ justifyContent: 'center' }}>
                       <button
                         type="button"
                         className="btn"
-                        onClick={() => void copyText(sessionCode, 'Session code')}
+                        onClick={() => void copyText(sessionCode, '6-digit PIN')}
                       >
-                        <Copy size={16} /> Copy Code
+                        <Copy size={16} /> Copy PIN
                       </button>
                       <button
                         type="button"
@@ -1422,14 +1439,14 @@ export default function App() {
                 ) : (
                   <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-start', gap: 12 }}>
                     <p style={{ margin: 0, fontSize: 13, color: 'var(--text-secondary)' }}>
-                      Generate a pairing QR code so another device can scan it and connect directly.
+                      Generate a 6-digit PIN and QR code so another device can scan or enter it to connect.
                     </p>
                     <button
                       type="button"
                       className="btn btn-primary"
                       onClick={() => void startSignalingHost()}
                     >
-                      <QrCode size={16} /> Generate QR Code
+                      <QrCode size={16} /> Generate PIN & QR
                     </button>
                   </div>
                 )}
