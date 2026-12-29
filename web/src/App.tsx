@@ -1397,6 +1397,45 @@ export default function App() {
 
             <div className="two-col">
               <div className="content-card">
+                <h2 style={{ margin: '0 0 12px', fontSize: 17 }}>Show My QR Code</h2>
+                {sessionCode ? (
+                  <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 12 }}>
+                    <QrCodeView value={sessionCode} />
+                    <div style={{ fontSize: 24, fontWeight: 700, letterSpacing: '0.16em' }}>{sessionCode}</div>
+                    <div className="row-actions" style={{ justifyContent: 'center' }}>
+                      <button
+                        type="button"
+                        className="btn"
+                        onClick={() => void copyText(sessionCode, 'Session code')}
+                      >
+                        <Copy size={16} /> Copy Code
+                      </button>
+                      <button
+                        type="button"
+                        className="btn"
+                        onClick={() => void startSignalingHost()}
+                      >
+                        Regenerate
+                      </button>
+                    </div>
+                  </div>
+                ) : (
+                  <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-start', gap: 12 }}>
+                    <p style={{ margin: 0, fontSize: 13, color: 'var(--text-secondary)' }}>
+                      Generate a pairing QR code so another device can scan it and connect directly.
+                    </p>
+                    <button
+                      type="button"
+                      className="btn btn-primary"
+                      onClick={() => void startSignalingHost()}
+                    >
+                      <QrCode size={16} /> Generate QR Code
+                    </button>
+                  </div>
+                )}
+              </div>
+
+              <div className="content-card">
                 <h2 style={{ margin: '0 0 12px', fontSize: 17 }}>Join with Code or Scan QR</h2>
                 <div className="field">
                   <label htmlFor="join-code">6-character session code</label>
