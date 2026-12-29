@@ -48,7 +48,6 @@ import {
 import {
   SignalingClient,
   decodeOfflinePacket,
-  encodeOfflinePacket,
 } from './networking/signaling';
 import { DropLinkPeer } from './networking/webrtc';
 import { QrCodeView } from './components/QrCodeView';
@@ -128,9 +127,6 @@ export default function App() {
   const [sessionId, setSessionId] = useState<string>(() => crypto.randomUUID());
   const [sessionCode, setSessionCode] = useState<string>('');
   const [joinCodeInput, setJoinCodeInput] = useState<string>('');
-  const [offlineOfferText, setOfflineOfferText] = useState<string>('');
-  const [offlineAnswerText, setOfflineAnswerText] = useState<string>('');
-  const [offlinePasteInput, setOfflinePasteInput] = useState<string>('');
   const [isReceiving, setIsReceiving] = useState(false);
 
   // Simple Same-Wi-Fi Discovery & Code-Matching Pairing
@@ -497,9 +493,7 @@ export default function App() {
       setSessionCode(localPin);
       try {
         const peer = ensurePeer(sid);
-        const sdp = await peer.createOffer(true);
-        const packet = encodeOfflinePacket({ role: 'offer', sdp, device: localDevice });
-        setOfflineOfferText(packet);
+        await peer.createOffer(true);
       } catch {
         // Keep the generated 6-digit PIN and QR visible even if WebRTC offer creation fails
       }
@@ -547,43 +541,28 @@ export default function App() {
     }
   };
 
-  // ---------- Offline Manual / QR Offer & Answer ----------
-  const generateOfflineOffer = async () => {
-    setBanner(null);
-    const sid = crypto.randomUUID();
-    setSessionId(sid);
-    setConnState('connecting');
-    const peer = ensurePeer(sid);
-    const sdp = await peer.createOffer(true);
-    const packet = encodeOfflinePacket({ role: 'offer', sdp, device: localDevice });
-    setOfflineOfferText(packet);
-    showMessage('info', 'Offline offer generated. Copy it to the other device and paste its Answer back here.');
-  };
-
   const applyOfflinePacket = async (raw: string) => {
     const trimmed = raw.trim();
     if (!trimmed) return;
-    if (/^[A-Z2-9]{6}$/i.test(trimmed)) {
+    if (/^[A-Z0-9]{6}$/i.test(trimmed)) {
       await joinSignalingSession(trimmed);
       return;
     }
     const packet = decodeOfflinePacket(trimmed);
     if (!packet) {
-      showMessage('error', 'Invalid pairing code or DLP1 SDP packet.');
+      showMessage('error', 'Invalid pairing code or QR data.');
       return;
     }
     if (packet.role === 'offer') {
       const peer = ensurePeer(sessionId);
       setRemotePeer(packet.device);
       setConnState('connecting');
-      const answerSdp = await peer.acceptOfferAndCreateAnswer(packet.sdp, true);
-      const answerPacket = encodeOfflinePacket({ role: 'answer', sdp: answerSdp, device: localDevice });
-      setOfflineAnswerText(answerPacket);
-      showMessage('success', 'Answer created. Copy and send the Answer back to the sender device.');
+      await peer.acceptOfferAndCreateAnswer(packet.sdp, true);
+      showMessage('success', `Accepted pairing request from ${packet.device.deviceName}.`);
     } else {
       setRemotePeer(packet.device);
       await peerRef.current?.setRemoteAnswer(packet.sdp);
-      showMessage('info', 'Applying peer answer — establishing direct WebRTC channel...');
+      showMessage('info', 'Connecting directly...');
     }
   };
 
@@ -1478,58 +1457,6 @@ export default function App() {
                   onScan={(data) => void applyOfflinePacket(data)}
                   onError={(msg) => showMessage('error', msg)}
                 />
-              </div>
-
-              <div className="content-card">
-                <h2 style={{ margin: '0 0 12px', fontSize: 17 }}>Offline Manual SDP Fallback</h2>
-                <p style={{ fontSize: 13, color: 'var(--text-secondary)', marginTop: 0 }}>
-                  Works with zero signaling server on any LAN or hotspot.
-                </p>
-                <div className="row-actions" style={{ marginBottom: 12 }}>
-                  <button type="button" className="btn" onClick={() => void generateOfflineOffer()}>
-                    Generate Offline Offer
-                  </button>
-                  {offlineOfferText && (
-                    <button
-                      type="button"
-                      className="btn"
-                      onClick={() => void copyText(offlineOfferText, 'Offline offer')}
-                    >
-                      <Copy size={16} /> Copy Offer
-                    </button>
-                  )}
-                </div>
-                {offlineAnswerText && (
-                  <div className="field">
-                    <label htmlFor="offline-answer">Your Answer (copy back to sender)</label>
-                    <textarea id="offline-answer" className="textarea" readOnly value={offlineAnswerText} />
-                    <button
-                      type="button"
-                      className="btn"
-                      onClick={() => void copyText(offlineAnswerText, 'Offline answer')}
-                    >
-                      <Copy size={16} /> Copy Answer
-                    </button>
-                  </div>
-                )}
-                <div className="field">
-                  <label htmlFor="offline-paste">Paste remote Offer / Answer (DLP1:...)</label>
-                  <textarea
-                    id="offline-paste"
-                    className="textarea"
-                    placeholder="DLP1:eyJ..."
-                    value={offlinePasteInput}
-                    onChange={(e) => setOfflinePasteInput(e.target.value)}
-                  />
-                </div>
-                <button
-                  type="button"
-                  className="btn btn-primary"
-                  disabled={!offlinePasteInput.trim()}
-                  onClick={() => void applyOfflinePacket(offlinePasteInput)}
-                >
-                  Apply Pairing Packet
-                </button>
               </div>
             </div>
           </>
