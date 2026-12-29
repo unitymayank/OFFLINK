@@ -4,6 +4,11 @@ export type SignalingEvent =
   | { type: 'SESSION_CREATED'; code: string; token: string; expiresAt: number }
   | { type: 'SESSION_JOINED'; code: string; peerInfo: DeviceInfo | null; expiresAt: number }
   | { type: 'PEER_JOINED'; code: string; peerInfo: DeviceInfo | null }
+  | { type: 'PEERS_UPDATED'; peers: DeviceInfo[] }
+  | { type: 'PAIR_CODE_ISSUED'; sessionCode: string; pairingCode: string; peerInfo: DeviceInfo | null; expiresAt: number }
+  | { type: 'PAIR_REQUEST'; sessionCode: string; pairingCode: string; peerInfo: DeviceInfo | null; expiresAt: number }
+  | { type: 'PAIR_APPROVED'; sessionCode: string; peerInfo: DeviceInfo | null }
+  | { type: 'PAIR_DECLINED'; sessionCode: string; peerInfo: DeviceInfo | null }
   | { type: 'SIGNAL'; code: string; from: 'host' | 'guest'; payload: Record<string, unknown> }
   | { type: 'PEER_DISCONNECTED'; code: string }
   | { type: 'SESSION_CLOSED'; code: string }
@@ -95,6 +100,18 @@ export class SignalingClient {
 
   joinSession(code: string, deviceInfo: DeviceInfo, token?: string): void {
     this.send({ type: 'JOIN_SESSION', code, token, deviceInfo });
+  }
+
+  registerPeer(deviceInfo: DeviceInfo): void {
+    this.send({ type: 'REGISTER_PEER', deviceInfo });
+  }
+
+  requestPair(targetDeviceId: string): void {
+    this.send({ type: 'PAIR_REQUEST', targetDeviceId });
+  }
+
+  respondPair(sessionCode: string, accepted: boolean): void {
+    this.send({ type: 'PAIR_RESPOND', sessionCode, accepted });
   }
 
   sendSignal(payload: Record<string, unknown>): void {

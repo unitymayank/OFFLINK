@@ -28,8 +28,50 @@ export function createSignalingServer({
 } = {}) {
   /** @type {Map<string, { code: string, token: string, host: any, guest: any, hostInfo: any, guestInfo: any, expiresAt: number }>} */
   const sessions = new Map();
-  /** @type {Map<any, { sessionCode: string | null, role: 'host' | 'guest' | null, deviceId: string | null }>} */
+  /** @type {Map<any, { sessionCode: string | null, role: 'host' | 'guest' | null, deviceId: string | null, room: string, deviceInfo: any }>} */
   const clientMeta = new Map();
+  /** @type {Map<string, Set<any>>} */
+  const rooms = new Map();
+
+  function getRoomKey(req) {
+    const fwd = req?.headers?.['x-forwarded-for'];
+    const rawIp = Array.isArray(fwd) ? fwd[0] : (fwd || req?.socket?.remoteAddress || 'local');
+    return String(rawIp).split(',')[0].trim();
+  }
+
+  function broadcastPeers(room) {
+    const members = rooms.get(room);
+    if (!members) return;
+    const list = [];
+    for (const ws of members) {
+      const m = clientMeta.get(ws);
+      if (ws.readyState === 1 && m?.deviceInfo?.deviceId) {
+        list.push(m.deviceInfo);
+      }
+    }
+    for (const ws of members) {
+      const m = clientMeta.get(ws);
+      const others = list.filter((p) => p.deviceId !== m?.deviceInfo?.deviceId);
+      sendSafe(ws, { type: 'PEERS_UPDATED', peers: others });
+    }
+  }
+
+  function findPeerSocket(room, targetDeviceId) {
+    const members = rooms.get(room);
+    if (!members) return null;
+    for (const ws of members) {
+      const m = clientMeta.get(ws);
+      if (ws.readyState === 1 && m?.deviceInfo?.deviceId === targetDeviceId) {
+        return ws;
+      }
+    }
+    return null;
+  }
+
+  function generatePairingCode() {
+    const num = crypto.randomInt(100000, 1000000);
+    return String(num);
+  }
 
   const cleanupExpired = () => {
     const now = Date.now();
@@ -191,6 +233,89 @@ export function createSignalingServer({
         return;
       }
 
+      case 'REGISTER_PEER': {
+        if (!msg.deviceInfo?.deviceId) {
+          sendSafe(ws, { type: 'ERROR', code: 'MALFORMED_MESSAGE', message: 'Missing deviceInfo.deviceId' });
+          return;
+        }
+        meta.deviceId = msg.deviceInfo.deviceId;
+        meta.deviceInfo = msg.deviceInfo;
+        clientMeta.set(ws, meta);
+        let members = rooms.get(meta.room);
+        if (!members) {
+          members = new Set();
+          rooms.set(meta.room, members);
+        }
+        members.add(ws);
+        broadcastPeers(meta.room);
+        return;
+      }
+
+      case 'PAIR_REQUEST': {
+        const targetId = String(msg.targetDeviceId ?? '');
+        const target = findPeerSocket(meta.room, targetId);
+        if (!target) {
+          sendSafe(ws, { type: 'ERROR', code: 'DEVICE_NOT_FOUND', message: 'That device is no longer online on your Wi-Fi.' });
+          return;
+        }
+        const pairingCode = generatePairingCode();
+        let sessionCode = generateSessionCode();
+        while (sessions.has(sessionCode)) sessionCode = generateSessionCode();
+        const token = crypto.randomBytes(16).toString('hex');
+        const expiresAt = Date.now() + sessionTtlMs;
+        sessions.set(sessionCode, {
+          code: sessionCode,
+          token,
+          host: ws,
+          guest: target,
+          hostInfo: meta.deviceInfo ?? null,
+          guestInfo: clientMeta.get(target)?.deviceInfo ?? null,
+          expiresAt,
+        });
+        meta.sessionCode = sessionCode;
+        meta.role = 'host';
+        clientMeta.set(ws, meta);
+        const targetMeta = clientMeta.get(target);
+        if (targetMeta) {
+          targetMeta.sessionCode = sessionCode;
+          targetMeta.role = 'guest';
+          clientMeta.set(target, targetMeta);
+        }
+        sendSafe(ws, {
+          type: 'PAIR_CODE_ISSUED',
+          sessionCode,
+          pairingCode,
+          peerInfo: clientMeta.get(target)?.deviceInfo ?? null,
+          expiresAt,
+        });
+        sendSafe(target, {
+          type: 'PAIR_REQUEST',
+          sessionCode,
+          pairingCode,
+          peerInfo: meta.deviceInfo ?? null,
+          expiresAt,
+        });
+        return;
+      }
+
+      case 'PAIR_RESPOND': {
+        const sessionCode = String(msg.sessionCode ?? meta.sessionCode ?? '');
+        const session = sessions.get(sessionCode);
+        if (!session) {
+          sendSafe(ws, { type: 'ERROR', code: 'PAIRING_EXPIRED', message: 'Pairing request expired.' });
+          return;
+        }
+        const accepted = Boolean(msg.accepted);
+        if (!accepted) {
+          sendSafe(session.host, { type: 'PAIR_DECLINED', sessionCode, peerInfo: session.guestInfo });
+          sessions.delete(sessionCode);
+          return;
+        }
+        sendSafe(session.host, { type: 'PAIR_APPROVED', sessionCode, peerInfo: session.guestInfo });
+        sendSafe(session.guest, { type: 'PAIR_APPROVED', sessionCode, peerInfo: session.hostInfo });
+        return;
+      }
+
       case 'PING': {
         sendSafe(ws, { type: 'PONG', timestamp: Date.now() });
         return;
@@ -205,8 +330,9 @@ export function createSignalingServer({
     }
   }
 
-  wss.on('connection', (ws) => {
-    clientMeta.set(ws, { sessionCode: null, role: null, deviceId: null });
+  wss.on('connection', (ws, req) => {
+    const room = getRoomKey(req);
+    clientMeta.set(ws, { sessionCode: null, role: null, deviceId: null, room, deviceInfo: null });
     ws.on('message', (data) => handleMessage(ws, data));
     ws.on('close', () => {
       const meta = clientMeta.get(ws);
@@ -219,6 +345,14 @@ export function createSignalingServer({
         } else {
           session.guest = null;
           session.guestInfo = null;
+        }
+      }
+      if (meta?.room) {
+        const members = rooms.get(meta.room);
+        if (members) {
+          members.delete(ws);
+          if (members.size === 0) rooms.delete(meta.room);
+          else broadcastPeers(meta.room);
         }
       }
       clientMeta.delete(ws);

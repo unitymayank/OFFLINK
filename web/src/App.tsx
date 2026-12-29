@@ -133,6 +133,21 @@ export default function App() {
   const [offlinePasteInput, setOfflinePasteInput] = useState<string>('');
   const [isReceiving, setIsReceiving] = useState(false);
 
+  // Simple Same-Wi-Fi Discovery & Code-Matching Pairing
+  const [nearbyPeers, setNearbyPeers] = useState<DeviceInfo[]>([]);
+  const [presenceOnline, setPresenceOnline] = useState(false);
+  const [outgoingPair, setOutgoingPair] = useState<{
+    sessionCode: string;
+    pairingCode: string;
+    peerName: string;
+  } | null>(null);
+  const [incomingPair, setIncomingPair] = useState<{
+    sessionCode: string;
+    pairingCode: string;
+    peerName: string;
+    peerPlatform: 'android' | 'web';
+  } | null>(null);
+
   // File Selection & Transfer
   const [selectedFiles, setSelectedFiles] = useState<SelectedFileItem[]>([]);
   const [isDragOver, setIsDragOver] = useState(false);
@@ -822,6 +837,100 @@ export default function App() {
     setSelectedFiles((prev) => [...prev, ...next]);
   };
 
+  const formatPairCode = (code: string) =>
+    code.length === 6 ? `${code.slice(0, 3)} ${code.slice(3)}` : code;
+
+  const connectNearbyPresence = useCallback(async (silent = false) => {
+    const sig = new SignalingClient(
+      async (ev) => {
+        if (ev.type === 'PEERS_UPDATED') {
+          setNearbyPeers(ev.peers);
+        } else if (ev.type === 'PAIR_CODE_ISSUED') {
+          setSessionCode(ev.sessionCode);
+          setOutgoingPair({
+            sessionCode: ev.sessionCode,
+            pairingCode: ev.pairingCode,
+            peerName: ev.peerInfo?.deviceName ?? 'Nearby device',
+          });
+        } else if (ev.type === 'PAIR_REQUEST') {
+          setSessionCode(ev.sessionCode);
+          setIncomingPair({
+            sessionCode: ev.sessionCode,
+            pairingCode: ev.pairingCode,
+            peerName: ev.peerInfo?.deviceName ?? 'Nearby device',
+            peerPlatform: ev.peerInfo?.platform ?? 'android',
+          });
+        } else if (ev.type === 'PAIR_DECLINED') {
+          setOutgoingPair(null);
+          showMessage('info', `${ev.peerInfo?.deviceName ?? 'Other user'} declined the pairing request.`);
+        } else if (ev.type === 'PAIR_APPROVED') {
+          const isHost = outgoingPairRef.current !== null;
+          setOutgoingPair(null);
+          setIncomingPair(null);
+          if (ev.peerInfo) setRemotePeer(ev.peerInfo);
+          setConnState('connecting');
+          const peer = ensurePeer(ev.sessionCode);
+          if (isHost) {
+            const offer = await peer.createOffer(false);
+            sig.sendSignal({ kind: 'offer', sdp: offer });
+          }
+          showMessage('success', `Paired with ${ev.peerInfo?.deviceName ?? 'device'}! Connecting directly...`);
+        } else if (ev.type === 'SIGNAL') {
+          if (ev.payload.kind === 'offer') {
+            const answer = await peerRef.current?.acceptOfferAndCreateAnswer(
+              ev.payload.sdp as RTCSessionDescriptionInit,
+              false
+            );
+            if (answer) sig.sendSignal({ kind: 'answer', sdp: answer });
+          } else if (ev.payload.kind === 'answer') {
+            await peerRef.current?.setRemoteAnswer(ev.payload.sdp as RTCSessionDescriptionInit);
+          } else if (ev.payload.kind === 'ice') {
+            await peerRef.current?.addIceCandidate(ev.payload.candidate as RTCIceCandidateInit);
+          }
+        } else if (ev.type === 'ERROR' && !silent) {
+          showMessage('error', ev.message);
+        }
+      },
+      (connected) => setPresenceOnline(connected)
+    );
+    sigRef.current = sig;
+    try {
+      await sig.connect(settings.signalingUrl);
+      sig.registerPeer(localDevice);
+    } catch {
+      setPresenceOnline(false);
+      if (!silent) {
+        showMessage('info', 'Wi-Fi discovery server is offline. You can still pair with QR or manual code.');
+      }
+    }
+  }, [ensurePeer, localDevice, settings.signalingUrl, showMessage]);
+
+  const outgoingPairRef = useRef(outgoingPair);
+  useEffect(() => {
+    outgoingPairRef.current = outgoingPair;
+  }, [outgoingPair]);
+
+  useEffect(() => {
+    void connectNearbyPresence(true);
+  }, []);
+
+  const requestPairWithPeer = (peer: DeviceInfo) => {
+    if (!sigRef.current || !presenceOnline) {
+      showMessage('error', 'Not connected to the Wi-Fi discovery server.');
+      return;
+    }
+    sigRef.current.requestPair(peer.deviceId);
+  };
+
+  const respondToIncomingPair = (accepted: boolean) => {
+    if (!incomingPair || !sigRef.current) return;
+    sigRef.current.respondPair(incomingPair.sessionCode, accepted);
+    if (!accepted) {
+      setIncomingPair(null);
+      showMessage('info', 'Pairing declined.');
+    }
+  };
+
   const filteredHistory = useMemo(() => {
     return history.filter((item) => {
       if (historyFilter !== 'all' && item.direction !== historyFilter) return false;
@@ -893,6 +1002,45 @@ export default function App() {
           </div>
         )}
 
+        {outgoingPair && (
+          <section className="content-card" role="status" style={{ marginBottom: 16, textAlign: 'center', border: '1.5px solid var(--color-primary)' }}>
+            <div style={{ fontSize: 13, fontWeight: 600, color: 'var(--color-primary)', marginBottom: 4 }}>
+              Waiting for {outgoingPair.peerName} to confirm
+            </div>
+            <div style={{ fontSize: 34, fontWeight: 700, letterSpacing: '0.12em', fontVariantNumeric: 'tabular-nums', margin: '8px 0' }}>
+              {formatPairCode(outgoingPair.pairingCode)}
+            </div>
+            <p style={{ margin: '0 0 12px', fontSize: 13, color: 'var(--text-secondary)' }}>
+              Match this code with the notification on <strong>{outgoingPair.peerName}</strong>.
+            </p>
+            <button type="button" className="btn" onClick={() => setOutgoingPair(null)}>
+              Cancel
+            </button>
+          </section>
+        )}
+
+        {incomingPair && (
+          <section className="content-card" role="alertdialog" aria-label="Pairing request" style={{ marginBottom: 16, textAlign: 'center', border: '1.5px solid var(--color-success)' }}>
+            <div style={{ fontSize: 13, fontWeight: 600, color: 'var(--color-success)', marginBottom: 4 }}>
+              {incomingPair.peerName} ({incomingPair.peerPlatform}) wants to pair
+            </div>
+            <div style={{ fontSize: 34, fontWeight: 700, letterSpacing: '0.12em', fontVariantNumeric: 'tabular-nums', margin: '8px 0' }}>
+              {formatPairCode(incomingPair.pairingCode)}
+            </div>
+            <p style={{ margin: '0 0 14px', fontSize: 13, color: 'var(--text-secondary)' }}>
+              Confirm this code matches the other device, then tap Pair.
+            </p>
+            <div className="row-actions" style={{ justifyContent: 'center' }}>
+              <button type="button" className="btn btn-primary" onClick={() => respondToIncomingPair(true)}>
+                Pair
+              </button>
+              <button type="button" className="btn btn-danger" onClick={() => respondToIncomingPair(false)}>
+                Decline
+              </button>
+            </div>
+          </section>
+        )}
+
         {/* ---------- SCREEN 1: HOME ---------- */}
         {screen === 'home' && (
           <>
@@ -900,7 +1048,7 @@ export default function App() {
               <div>
                 <h1 className="page-title">DropLink</h1>
                 <p className="page-subtitle">
-                  Direct peer-to-peer transfer from <strong>{localDevice.deviceName}</strong> — zero cloud storage.
+                  You are visible as <strong>{localDevice.deviceName}</strong>
                 </p>
               </div>
               {activeTransfer && (activeTransfer.status === 'active' || activeTransfer.status === 'paused') && (
@@ -910,13 +1058,57 @@ export default function App() {
               )}
             </div>
 
+            <section className="content-card" style={{ marginBottom: 16 }}>
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 12 }}>
+                <h2 style={{ margin: 0, fontSize: 17, fontWeight: 600 }}>People on your Wi-Fi</h2>
+                <button type="button" className="btn btn-ghost" onClick={() => void connectNearbyPresence(false)}>
+                  {presenceOnline ? 'Refresh' : 'Connect Wi-Fi'}
+                </button>
+              </div>
+
+              {nearbyPeers.length === 0 ? (
+                <div className="empty-state" style={{ padding: '24px 12px' }}>
+                  <h3>{presenceOnline ? 'Looking for nearby devices…' : 'Not connected to Wi-Fi discovery yet'}</h3>
+                  <p>
+                    {presenceOnline
+                      ? 'Open DropLink on another device on the same Wi-Fi to see it here.'
+                      : 'Tap Connect Wi-Fi above (or use Send / QR Connect for manual pairing).'}
+                  </p>
+                  {!presenceOnline && (
+                    <button type="button" className="btn btn-primary" onClick={() => void connectNearbyPresence(false)}>
+                      Connect Wi-Fi
+                    </button>
+                  )}
+                </div>
+              ) : (
+                <div className="action-grid" style={{ marginBottom: 0 }}>
+                  {nearbyPeers.map((peer) => (
+                    <button
+                      key={peer.deviceId}
+                      type="button"
+                      className="action-tile"
+                      onClick={() => requestPairWithPeer(peer)}
+                    >
+                      <div className="action-tile-icon">
+                        <Link2 size={20} />
+                      </div>
+                      <span className="action-tile-title">{peer.deviceName}</span>
+                      <span className="action-tile-desc">
+                        {peer.platform === 'android' ? 'Android' : 'Browser'} · Tap to pair with code
+                      </span>
+                    </button>
+                  ))}
+                </div>
+              )}
+            </section>
+
             <div className="action-grid">
               <button type="button" className="action-tile" onClick={() => setScreen('send')}>
                 <div className="action-tile-icon">
                   <Send size={22} />
                 </div>
                 <span className="action-tile-title">Send Files</span>
-                <span className="action-tile-desc">Stream files or folders with flat RAM usage</span>
+                <span className="action-tile-desc">Pick files or folders to share</span>
               </button>
 
               <button type="button" className="action-tile" onClick={() => setScreen('receive')}>
@@ -924,15 +1116,15 @@ export default function App() {
                   <Download size={22} />
                 </div>
                 <span className="action-tile-title">Receive Files</span>
-                <span className="action-tile-desc">Open a session and approve incoming drops</span>
+                <span className="action-tile-desc">Approve incoming transfers</span>
               </button>
 
               <button type="button" className="action-tile" onClick={() => setScreen('pair')}>
                 <div className="action-tile-icon amber">
                   <QrCode size={22} />
                 </div>
-                <span className="action-tile-title">Connect Android Device</span>
-                <span className="action-tile-desc">QR code, 6-digit code, or offline SDP pairing</span>
+                <span className="action-tile-title">QR / Manual Pair</span>
+                <span className="action-tile-desc">Optional offline fallback</span>
               </button>
             </div>
 
